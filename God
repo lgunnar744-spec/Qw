@@ -1,0 +1,1173 @@
+local Players, RunService, UIS, Debris, SoundService, Lighting, TweenService, HttpService =
+	game:GetService("Players"), game:GetService("RunService"), game:GetService("UserInputService"),
+	game:GetService("Debris"), game:GetService("SoundService"), game:GetService("Lighting"),
+	game:GetService("TweenService"), game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+while not player do
+	task.wait(0.1)
+	player = Players.LocalPlayer
+end
+
+local rng = Random.new()
+local userIdStr = "0"
+pcall(function() userIdStr = tostring(player.UserId) end)
+
+local CFG = {
+	baseRate = 10, passiveRateMul = 0.25, meditateRateMul = 1.0, unlimitedMul = 2.0,
+	foundationChance = 0.90, failKeep = 0.5, flySpeed = 260, spiritSpeed = 280,
+	dashSpeed = 250, dashDuration = 0.24, dashCooldown = 0.15, skillCooldown = 0.25,
+	meditateLift = 2.2, meditateBobAmp = 0.45, meditateBobSpeed = 2.0, speed = 1,
+	walkMul = 1.15, walkMulPerRealm = 0.05, jumpMul = 1.15, jumpMulPerRealm = 0.05,
+	novelRealmStart = 5, novelRealmBaseMul = 2.2, novelLevelStepMul = 1.35,
+	yinYangRealmStart = 4, starFormationRealmStart = 5,
+	voidCenter = Vector3.new(0, 12000, 0),
+	saveFile = ("CultivatorSave_%s.json"):format(userIdStr),
+}
+
+local SFX = {
+	thunder = "rbxasset://sounds/impact_explosion_03.mp3",
+	rumble  = "rbxasset://sounds/impact_explosion_03.mp3",
+	success = "rbxasset://sounds/electronicpingshort.wav",
+	fail    = "rbxasset://sounds/uuhhh.mp3",
+	fly     = "rbxasset://sounds/swordslash.wav",
+	spirit  = "rbxasset://sounds/electronicpingshort.wav",
+	warp    = "rbxasset://sounds/electronicpingshort.wav",
+	void    = "rbxasset://sounds/impact_explosion_03.mp3",
+	dash    = "rbxasset://sounds/swordslash.wav",
+}
+
+local ROOTS = {
+	{ name = "รากวิญญาณขยะ", chance = 0.5, mult = 0.4, bt = 0.50, color = Color3.fromRGB(165, 165, 175) },
+	{ name = "รากวิญญาณห้าธาตุ", chance = 0.8, mult = 0.7, bt = 0.70, color = Color3.fromRGB(190, 140, 95) },
+	{ name = "รากวิญญาณสามธาตุ", chance = 1.2, mult = 1.0, bt = 0.85, color = Color3.fromRGB(95, 210, 120) },
+	{ name = "รากวิญญาณคู่", chance = 2, mult = 1.5, bt = 1.00, color = Color3.fromRGB(90, 170, 255) },
+	{ name = "รากวิญญาณเดี่ยว", chance = 2.5, mult = 2.2, bt = 1.05, color = Color3.fromRGB(190, 115, 255) },
+	{ name = "รากวิญญาณกลายพันธุ์", chance = 3, mult = 3.5, bt = 1.10, color = Color3.fromRGB(255, 115, 95) },
+	{ name = "รากวิญญาณสวรรค์", chance = 90, mult = 6.0, bt = 1.15, color = Color3.fromRGB(255, 215, 80) },
+}
+
+local REALMS = {}
+local function addRealm(name, max, T, growth, lvl, jump)
+	local rate = 8 ^ #REALMS
+	table.insert(REALMS, { name = name, max = max, growth = growth, rate = rate, base = T * CFG.baseRate * rate, lvl = lvl, jump = jump })
+end
+addRealm("กลั้นลมปราณ", 15, 5, 1.30, 0.95, nil)
+addRealm("สร้างรากฐาน", 10, 20, 1.30, 0.90, 0.70)
+addRealm("แก่นทองคำ", 9, 60, 1.35, 0.85, 0.55)
+addRealm("แปรวิญญาณ", 9, 150, 1.40, 0.80, 0.45)
+addRealm("แปรเทพ", 9, 300, 1.40, 0.78, 0.40)
+addRealm("หลอมความว่างเปล่า", 9, 500, 1.40, 0.75, 0.35)
+addRealm("หลอมรวมกาย", 9, 800, 1.40, 0.72, 0.30)
+addRealm("มหายาน", 9, 1200, 1.40, 0.70, 0.25)
+addRealm("ข้ามทัณฑ์สวรรค์", 9, 1700, 1.40, 0.68, 0.30)
+addRealm("เซียนมนุษย์", 9, 2300, 1.40, 0.65, 0.28)
+addRealm("เซียนปฐพี", 9, 3000, 1.40, 0.62, 0.25)
+addRealm("เซียนสวรรค์", 9, 3800, 1.40, 0.60, 0.22)
+addRealm("เซียนทองคำ", 9, 4800, 1.40, 0.58, nil)
+
+local S = { root = nil, realm = 1, level = 1, exp = 0, meditating = false, unlimitedExp = true, foundationPowerMul = 1 }
+
+local flyStop, swordModel, flyWalk, ghost, ghostStop, aura, auraLight, savedMed, medHoverStop
+local backRigModel, backRigConn, warpArmed, dashing = nil, nil, false, false
+local lastDashTime, lastSkillTime, inVoid, tribulating = -math.huge, -math.huge, false, false
+local voidFloor, voidAtmos, voidCC, voidSavedPos
+local seenVoidPlayers, upHeld, downHeld = {}, false, false
+local refresh, log, updateNovelAura, setMeditate, setFly, setSpirit, setVoidRealm, setWarpArmed, dashForward
+
+local PANEL_BG, ROW_BG, RED_ACCENT = Color3.fromRGB(16, 16, 18), Color3.fromRGB(26, 26, 30), Color3.fromRGB(220, 38, 38)
+local GOLD, GREY, RED, GREEN = Color3.fromRGB(255, 215, 80), Color3.fromRGB(185, 188, 195), Color3.fromRGB(255, 95, 95), Color3.fromRGB(110, 230, 150)
+local VOID_COLOR, CYAN = Color3.fromRGB(165, 95, 255), Color3.fromRGB(95, 225, 255)
+
+local function fmt(n)
+	if n == math.huge then return "∞" end
+	if math.abs(n) >= 1e12 then return string.format("%.2e", n) end
+	local s, k = string.format("%.0f", math.floor(n))
+	repeat s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2") until k == 0
+	return s
+end
+local function pct(x) return math.floor(x * 100 + 0.5) end
+
+local function findRootByName(name)
+	for _, r in ipairs(ROOTS) do if r.name == name then return r end end
+end
+
+local function serializeState()
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode({
+			rootName = S.root and S.root.name or nil, realm = S.realm, level = S.level,
+			exp = S.exp, unlimitedExp = S.unlimitedExp, foundationPowerMul = S.foundationPowerMul,
+		})
+	end)
+	return ok and encoded or "{}"
+end
+
+local function saveGame(silent)
+	local payload, saved = serializeState(), false
+	pcall(function()
+		if typeof(writefile) == "function" and writefile(CFG.saveFile, payload) ~= nil then
+			saved = true
+		end
+	end)
+	pcall(function()
+		player:SetAttribute("CultivatorSaveData", payload)
+		saved = true
+	end)
+	if not silent and log then log(saved and "บันทึกข้อมูลแล้ว!" or "บันทึกไฟล์ไม่ได้", saved and GREEN or RED) end
+end
+
+local function loadSavedData()
+	local raw
+	pcall(function()
+		if typeof(isfile) == "function" and typeof(readfile) == "function" then
+			if isfile(CFG.saveFile) then
+				local c = readfile(CFG.saveFile)
+				if type(c) == "string" and #c > 0 then raw = c end
+			end
+		end
+	end)
+	if not raw then
+		pcall(function()
+			local attr = player:GetAttribute("CultivatorSaveData")
+			if type(attr) == "string" and #attr > 0 then raw = attr end
+		end)
+	end
+	if not raw then return false end
+	local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okD or type(data) ~= "table" then return false end
+	local r = findRootByName(data.rootName)
+	if not r then return false end
+	S.root, S.realm = r, math.clamp(tonumber(data.realm) or 1, 1, #REALMS)
+	S.level = math.clamp(tonumber(data.level) or 1, 1, REALMS[S.realm].max)
+	S.exp = math.max(0, tonumber(data.exp) or 0)
+	S.unlimitedExp = (data.unlimitedExp ~= false)
+	S.foundationPowerMul = math.max(1, tonumber(data.foundationPowerMul) or 1)
+	return true
+end
+
+local function clearSavedData()
+	pcall(function()
+		if typeof(isfile) == "function" and typeof(delfile) == "function" and isfile(CFG.saveFile) then
+			delfile(CFG.saveFile)
+		end
+	end)
+	pcall(function() player:SetAttribute("CultivatorSaveData", nil) end)
+end
+
+local function novelPowerMul()
+	if S.realm < CFG.novelRealmStart then return 1 end
+	return (CFG.novelRealmBaseMul ^ (S.realm - (CFG.novelRealmStart - 1))) * (CFG.novelLevelStepMul ^ math.max(0, S.level - 1))
+end
+
+local function currentPowerMul()
+	local mul = 1
+	if S.realm == 1 and S.level >= 11 then mul *= (2 ^ (S.level - 10)) end
+	if S.realm >= 2 then mul *= (S.foundationPowerMul or 1) end
+	return mul * novelPowerMul()
+end
+
+local function needExpFor(rIdx, lIdx)
+	local r = REALMS[rIdx]
+	return math.floor(r.base * r.growth ^ (lIdx - 1))
+end
+local function needExp() return needExpFor(S.realm, S.level) end
+
+local function rate()
+	if not S.root then return 0 end
+	local modeMul = S.meditating and CFG.meditateRateMul or CFG.passiveRateMul
+	local infMul = S.unlimitedExp and CFG.unlimitedMul or 1
+	return CFG.baseRate * CFG.speed * S.root.mult * REALMS[S.realm].rate * modeMul * infMul * currentPowerMul()
+end
+
+local function adj(c) return math.clamp(c * S.root.bt, 0.03, 0.99) end
+local function levelChance()
+	if S.realm == 1 then return adj(S.level < 10 and 0.95 or (0.85 - (S.level - 10) * 0.05)) end
+	return adj(REALMS[S.realm].lvl)
+end
+local function realmChance() return adj(REALMS[S.realm].jump) end
+local function foundChance() return adj(CFG.foundationChance) end
+
+local function getChar()
+	local c = player.Character
+	if not c then return end
+	return c, c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart")
+end
+
+local function clearBackRig()
+	if backRigConn then pcall(function() backRigConn:Disconnect() end); backRigConn = nil end
+	if backRigModel and backRigModel.Parent then pcall(function() backRigModel:Destroy() end) end
+	backRigModel = nil
+end
+
+local function makeFxPart(parent, name, size, color, mat, trans)
+	local p = Instance.new("Part", parent)
+	p.Name, p.Size, p.Color = name, size, color
+	p.Material, p.Transparency = mat or Enum.Material.Neon, trans or 0
+	p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.Massless = true, false, false, false, true
+	return p
+end
+
+local function buildYinYangGroup(model, radius, yCol, dCol)
+	local grp = Instance.new("Model", model); grp.Name = "YinYangWheel"
+
+	local baseDisc = makeFxPart(grp, "BaseDisc", Vector3.new(radius * 2, 0.14, radius * 2), dCol, Enum.Material.SmoothPlastic, 0.08)
+	baseDisc.Shape = Enum.PartType.Cylinder
+
+	local rim = makeFxPart(grp, "Rim", Vector3.new(radius * 2.12, 0.24, radius * 2.12), GOLD, Enum.Material.Neon, 0.2)
+	rim.Shape = Enum.PartType.Cylinder
+
+	local segCount = 24
+	for i = 0, segCount - 1 do
+		local a0 = (i / segCount) * math.pi * 2
+		local a1 = ((i + 1) / segCount) * math.pi * 2
+		local midA = (a0 + a1) * 0.5
+		local segLen = math.max(0.25, radius * 2 * math.sin(math.pi / segCount) + 0.08)
+		local isYang = (i < segCount / 2)
+		local arc = makeFxPart(
+			grp,
+			"YangArc" .. i,
+			Vector3.new(0.22, 0.18, segLen),
+			isYang and yCol or dCol,
+			isYang and Enum.Material.Neon or Enum.Material.SmoothPlastic,
+			isYang and 0.12 or 0.08
+		)
+		local rMid = radius * 0.72
+		arc.Position = Vector3.new(math.cos(midA) * rMid, 0, math.sin(midA) * rMid)
+		arc.Orientation = Vector3.new(0, -math.deg(midA), 0)
+	end
+
+	local yangSwirl = makeFxPart(grp, "YangSwirl", Vector3.new(radius, 0.2, radius), yCol, Enum.Material.Neon, 0.12)
+	yangSwirl.Shape = Enum.PartType.Cylinder; yangSwirl.Position = Vector3.new(radius * 0.5, 0, 0)
+
+	local yinSwirl = makeFxPart(grp, "YinSwirl", Vector3.new(radius, 0.2, radius), dCol, Enum.Material.SmoothPlastic, 0.08)
+	yinSwirl.Shape = Enum.PartType.Cylinder; yinSwirl.Position = Vector3.new(-radius * 0.5, 0, 0)
+
+	local yinDot = makeFxPart(grp, "YinDot", Vector3.new(radius * 0.34, 0.26, radius * 0.34), dCol, Enum.Material.SmoothPlastic, 0.05)
+	yinDot.Shape = Enum.PartType.Cylinder; yinDot.Position = Vector3.new(radius * 0.5, 0, 0)
+
+	local yangDot = makeFxPart(grp, "YangDot", Vector3.new(radius * 0.34, 0.26, radius * 0.34), yCol, Enum.Material.Neon, 0.05)
+	yangDot.Shape = Enum.PartType.Cylinder; yangDot.Position = Vector3.new(-radius * 0.5, 0, 0)
+
+	local offsets = {}
+	for _, p in ipairs(grp:GetChildren()) do
+		if p:IsA("BasePart") then offsets[p] = p.Position end
+	end
+	return grp, offsets
+end
+
+local function buildStarFormationGroup(model, radius, mainCol, subCol)
+	local grp = Instance.new("Model", model); grp.Name = "StarFormation"
+	local outerRing = makeFxPart(grp, "OuterRing", Vector3.new(radius * 2.5, 0.2, radius * 2.5), mainCol, Enum.Material.Neon, 0.3)
+	outerRing.Shape = Enum.PartType.Cylinder
+
+	local innerRing = makeFxPart(grp, "InnerRing", Vector3.new(radius * 1.55, 0.2, radius * 1.55), subCol, Enum.Material.Neon, 0.25)
+	innerRing.Shape = Enum.PartType.Cylinder
+
+	local starParts = {}
+	for i = 0, 5 do
+		local ang = math.rad(i * 60)
+		local tip = makeFxPart(grp, "StarTip" .. i, Vector3.new(0.36, 0.22, radius * 2.0), mainCol, Enum.Material.Neon, 0.2)
+		table.insert(starParts, { part = tip, angle = ang })
+	end
+
+	local sp = Instance.new("ParticleEmitter", outerRing)
+	sp.Texture, sp.Color, sp.Lifetime = "rbxasset://textures/particles/sparkles_main.dds", ColorSequence.new(mainCol, subCol), NumberRange.new(0.4, 0.9)
+	sp.Size, sp.Rate, sp.Speed, sp.SpreadAngle, sp.LightEmission = NumberSequence.new(0.7, 0), 26, NumberRange.new(1, 4), Vector2.new(180, 180), 1
+
+	return grp, starParts, radius
+end
+
+function updateNovelAura()
+	pcall(function()
+		clearBackRig()
+		if not S.root then return end
+		local _, _, hrp = getChar()
+		if not hrp then return end
+
+		local hasYinYang = (S.realm >= CFG.yinYangRealmStart)
+		local hasStar = (S.realm >= CFG.starFormationRealmStart)
+		if not (hasYinYang or hasStar) then return end
+
+		local mainCol = hasStar and VOID_COLOR or CYAN
+		local subCol = hasStar and GOLD or CYAN
+		local model = Instance.new("Model", workspace); model.Name = "CultivationBackEffects"
+		backRigModel = model
+
+		local yyGrp, yyOffsets
+		if hasYinYang then
+			yyGrp, yyOffsets = buildYinYangGroup(model, 5.2, Color3.fromRGB(245, 248, 255), Color3.fromRGB(24, 22, 34))
+		end
+
+		local starGrp, starTips, starRad
+		if hasStar then
+			starGrp, starTips, starRad = buildStarFormationGroup(model, 6.2, mainCol, subCol)
+		end
+
+		local elapsed = 0
+		backRigConn = RunService.RenderStepped:Connect(function(dt)
+			if not hrp or not hrp.Parent or not backRigModel or not backRigModel.Parent then
+				clearBackRig(); return
+			end
+			elapsed += dt
+			local backAnchorCF = hrp.CFrame * CFrame.new(0, 1.5, 3.8) * CFrame.Angles(math.rad(90), 0, 0)
+			local footAnchorCF = CFrame.new(hrp.Position - Vector3.new(0, 2.9, 0))
+
+			if yyGrp and yyOffsets then
+				local yySpin = CFrame.Angles(0, elapsed * 1.4, 0)
+				for part, off in pairs(yyOffsets) do
+					if part.Parent then
+						part.CFrame = backAnchorCF * yySpin * CFrame.new(off)
+					end
+				end
+			end
+
+			if starGrp and starTips then
+				local starSpin = CFrame.Angles(0, -elapsed * 0.9, 0)
+				local outerR = starGrp:FindFirstChild("OuterRing")
+				local innerR = starGrp:FindFirstChild("InnerRing")
+				if outerR then outerR.CFrame = footAnchorCF * starSpin end
+				if innerR then innerR.CFrame = footAnchorCF * CFrame.Angles(0, elapsed * 1.6, 0) end
+				for _, item in ipairs(starTips) do
+					if item.part.Parent then
+						local a = item.angle - elapsed * 0.9
+						local posOff = Vector3.new(math.cos(a) * (starRad * 0.45), 0, math.sin(a) * (starRad * 0.45))
+						item.part.CFrame = footAnchorCF * CFrame.new(posOff) * CFrame.Angles(0, -a + math.rad(90), 0)
+					end
+				end
+			end
+		end)
+	end)
+end
+
+local function sfx(name, vol, speed)
+	pcall(function()
+		local id = SFX[name]
+		if not id or id == "" then return end
+		local snd = Instance.new("Sound", SoundService)
+		snd.SoundId, snd.Volume, snd.PlaybackSpeed = id, vol or 1, speed or 1
+		snd:Play(); Debris:AddItem(snd, 10)
+	end)
+end
+
+local bodyBase = setmetatable({}, { __mode = "k" })
+local function applyBody()
+	pcall(function()
+		if not S.root or S.meditating or flyStop or ghost or tribulating then return end
+		local _, hum = getChar()
+		if not hum then return end
+		local b = bodyBase[hum]
+		if not b then b = { hum.WalkSpeed, hum.JumpHeight, hum.JumpPower, hum.MaxHealth }; bodyBase[hum] = b end
+		local k = S.realm - 1
+		local pwrBoost = 1 + math.log(math.max(1, currentPowerMul()), 2) * 0.035
+		hum.WalkSpeed = b[1] * (CFG.walkMul + k * CFG.walkMulPerRealm) * pwrBoost
+		local jm = CFG.jumpMul + k * CFG.jumpMulPerRealm
+		hum.JumpHeight, hum.JumpPower = b[2] * jm, b[3] * jm
+		local maxHp = b[4] * (1 + k * 0.5)
+		hum.MaxHealth = maxHp
+		if hum.Health > maxHp then hum.Health = maxHp end
+	end)
+end
+
+local function startMeditateHover(hrp)
+	if medHoverStop then pcall(medHoverStop); medHoverStop = nil end
+	local basePos, baseCF = hrp.Position + Vector3.new(0, CFG.meditateLift, 0), hrp.CFrame
+	hrp.CFrame = CFrame.new(basePos) * baseCF.Rotation
+	local bp = Instance.new("BodyPosition", hrp)
+	bp.MaxForce, bp.P, bp.D, bp.Position = Vector3.new(1e6, 1e6, 1e6), 12000, 900, basePos
+	local bg = Instance.new("BodyGyro", hrp)
+	bg.MaxTorque, bg.P, bg.D, bg.CFrame = Vector3.new(1e6, 1e6, 1e6), 12000, 800, baseCF.Rotation
+	local elapsed = 0
+	local conn = RunService.RenderStepped:Connect(function(dt)
+		if not hrp or not hrp.Parent then return end
+		elapsed += dt
+		bp.Position = basePos + Vector3.new(0, math.sin(elapsed * CFG.meditateBobSpeed) * CFG.meditateBobAmp, 0)
+	end)
+	return function() pcall(function() conn:Disconnect() end); if bp.Parent then pcall(function() bp:Destroy() end) end; if bg.Parent then pcall(function() bg:Destroy() end) end end
+end
+
+function setMeditate(on)
+	if on == S.meditating then return end
+	if on then
+		if tribulating or not S.root then return end
+		if flyStop or ghost then log("หยุดบิน/กลับร่างก่อน", RED); return end
+		local _, hum, hrp = getChar()
+		if not hum or not hrp then return end
+		savedMed = { hum.WalkSpeed, hum.JumpPower, hum.JumpHeight }
+		hum.WalkSpeed, hum.JumpPower, hum.JumpHeight, hum.Sit = 0, 0, 0, true
+		medHoverStop = startMeditateHover(hrp)
+		aura = Instance.new("ParticleEmitter", hrp)
+		aura.Texture, aura.Rate, aura.Lifetime = "rbxasset://textures/particles/sparkles_main.dds", 35, NumberRange.new(1, 2)
+		aura.Speed, aura.SpreadAngle, aura.EmissionDirection = NumberRange.new(3, 6), Vector2.new(35, 35), Enum.NormalId.Top
+		aura.Color, aura.Size, aura.LightEmission = ColorSequence.new(S.root.color), NumberSequence.new(1.1, 0), 1
+		auraLight = Instance.new("PointLight", hrp)
+		auraLight.Color, auraLight.Range, auraLight.Brightness = S.root.color, 18, 4
+		S.meditating = true
+	else
+		S.meditating = false
+		if medHoverStop then pcall(medHoverStop); medHoverStop = nil end
+		local _, hum = getChar()
+		if hum and savedMed then hum.WalkSpeed, hum.JumpPower, hum.JumpHeight, hum.Sit = savedMed[1], savedMed[2], savedMed[3], false end
+		if aura then pcall(function() aura:Destroy() end); aura = nil end
+		if auraLight then pcall(function() auraLight:Destroy() end); auraLight = nil end
+		applyBody()
+	end
+	refresh()
+end
+
+local function startFlyer(root, speed, tiltTarget)
+	for _, old in ipairs(root:GetChildren()) do
+		if old:IsA("BodyVelocity") or old:IsA("BodyGyro") then pcall(function() old:Destroy() end) end
+	end
+	local bv = Instance.new("BodyVelocity", root)
+	bv.MaxForce, bv.Velocity = Vector3.new(1e8, 1e8, 1e8), Vector3.zero
+	local bg = Instance.new("BodyGyro", root)
+	bg.MaxTorque, bg.P, bg.D, bg.CFrame = Vector3.new(1e8, 1e8, 1e8), 35000, 1500, root.CFrame
+	local conn = RunService.RenderStepped:Connect(function()
+		local _, hum = getChar()
+		if not root or not root.Parent or not hum or dashing then return end
+		local dir, vert = hum.MoveDirection, (upHeld and 1 or 0) - (downHeld and 1 or 0)
+		bv.Velocity = dir * speed + Vector3.new(0, vert * speed * 0.85, 0)
+		if dir.Magnitude > 0.08 then
+			local cf = CFrame.lookAt(root.Position, root.Position + Vector3.new(dir.X, 0, dir.Z))
+			if tiltTarget then cf *= CFrame.Angles(math.rad(vert * -14), 0, math.rad(-dir.X * 16)) end
+			bg.CFrame = cf
+		elseif tiltTarget then
+			local cam = workspace.CurrentCamera
+			local lv = cam and cam.CFrame.LookVector or root.CFrame.LookVector
+			local flat = Vector3.new(lv.X, 0, lv.Z)
+			if flat.Magnitude > 0.05 then bg.CFrame = CFrame.lookAt(root.Position, root.Position + flat.Unit) end
+		end
+	end)
+	return function() pcall(function() conn:Disconnect() end); if bv.Parent then pcall(function() bv:Destroy() end) end; if bg.Parent then pcall(function() bg:Destroy() end) end end
+end
+
+local function buildFlyingSword(char, hrp, accentColor)
+	local model = Instance.new("Model", char); model.Name = "กระบี่บิน"
+	local function part(name, size, cf, color, mat, trans)
+		local p = Instance.new("Part", model)
+		p.Name, p.Size, p.CFrame, p.Color = name, size, cf, color
+		p.Material, p.Transparency = mat or Enum.Material.Neon, trans or 0
+		p.CanCollide, p.CanTouch, p.CanQuery, p.Massless = false, false, false, true
+		local w = Instance.new("Weld", p)
+		w.Part0, w.Part1, w.C0 = hrp, p, hrp.CFrame:ToObjectSpace(cf)
+		return p
+	end
+	local baseCF = hrp.CFrame * CFrame.new(0, -3.5, 0)
+	local blade = part("Blade", Vector3.new(0.95, 0.24, 12.0), baseCF * CFrame.new(0, 0, -1.2), Color3.fromRGB(220, 248, 255))
+	part("BladeGlow", Vector3.new(1.85, 0.45, 12.4), baseCF * CFrame.new(0, 0, -1.2), accentColor or Color3.fromRGB(90, 200, 255), Enum.Material.Neon, 0.5)
+	part("Tip", Vector3.new(0.75, 0.24, 2.2), baseCF * CFrame.new(0, 0, -8.3), Color3.fromRGB(255, 255, 255))
+	part("Guard", Vector3.new(3.2, 0.5, 0.9), baseCF * CFrame.new(0, 0, 4.9), GOLD, Enum.Material.Metal)
+	part("Hilt", Vector3.new(0.55, 0.55, 2.6), baseCF * CFrame.new(0, 0, 6.4), Color3.fromRGB(45, 35, 60), Enum.Material.SmoothPlastic)
+	local light = Instance.new("PointLight", blade)
+	light.Color, light.Range, light.Brightness = accentColor or Color3.fromRGB(110, 210, 255), 32, 8
+	local t0, t1 = Instance.new("Attachment", blade), Instance.new("Attachment", blade)
+	t0.Position, t1.Position = Vector3.new(0, 0, -6.5), Vector3.new(0, 0, 5.5)
+	local trail = Instance.new("Trail", blade)
+	trail.Attachment0, trail.Attachment1, trail.Lifetime = t0, t1, 0.65
+	trail.Color = ColorSequence.new(Color3.fromRGB(210, 245, 255), accentColor or Color3.fromRGB(80, 170, 255))
+	trail.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1) })
+	model.PrimaryPart = blade
+	return model
+end
+
+function setFly(on)
+	if on == (flyStop ~= nil) then return end
+	if on then
+		if tribulating then return end
+		if ghost then log("กลับร่างก่อน", RED); return end
+		if S.meditating then setMeditate(false) end
+		local char, hum, hrp = getChar()
+		if not char or not hrp then return end
+		if hrp.Anchored then hrp.Anchored = false end
+		if hum then hum.PlatformStand, hum.Sit, flyWalk, hum.WalkSpeed = false, false, hum.WalkSpeed, 0 end
+		if swordModel then pcall(function() swordModel:Destroy() end) end
+		swordModel = buildFlyingSword(char, hrp, S.root and S.root.color or Color3.fromRGB(100, 210, 255))
+		flyStop = startFlyer(hrp, CFG.flySpeed, true)
+		sfx("fly", 1.1, 0.75)
+		log(("กระบี่บินยักษ์ (%d)! ปุ่ม ▲▼ ขึ้นลง"):format(CFG.flySpeed), GREEN)
+	else
+		if flyStop then flyStop(); flyStop = nil end
+		if swordModel then pcall(function() swordModel:Destroy() end); swordModel = nil end
+		local _, hum, hrp = getChar()
+		if hrp then hrp.AssemblyLinearVelocity = Vector3.zero end
+		if hum then hum.PlatformStand, hum.WalkSpeed = false, flyWalk or 16 end
+		applyBody()
+	end
+	refresh()
+end
+
+local function burst(pos, color, count, minSpd, maxSpd, lifeMin, lifeMax, lightR, lightB, sizeScale)
+	pcall(function()
+		local sc = sizeScale or 1
+		local p = Instance.new("Part", workspace)
+		p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.Transparency, p.Size, p.Position = true, false, false, false, 1, Vector3.one * sc, pos
+		if lightR then
+			local l = Instance.new("PointLight", p); l.Color, l.Range, l.Brightness = color, lightR * sc, lightB
+		end
+		local sp = Instance.new("ParticleEmitter", p)
+		sp.Texture, sp.Color, sp.Lifetime = "rbxasset://textures/particles/sparkles_main.dds", ColorSequence.new(color), NumberRange.new(lifeMin, lifeMax)
+		sp.Size = NumberSequence.new(1.1 * sc, 0)
+		sp.Speed, sp.SpreadAngle, sp.Rate, sp.LightEmission = NumberRange.new(minSpd * sc, maxSpd * sc), Vector2.new(180, 180), 0, 1
+		sp:Emit(count); Debris:AddItem(p, lifeMax + 0.2)
+	end)
+end
+
+local function playTribulationPassedEffect(hrp, scale)
+	pcall(function()
+		if not hrp or not hrp.Parent then return end
+		local sc = math.clamp(scale or 1, 1, 3.5)
+		local pos = hrp.Position
+
+		local ring = Instance.new("Part", workspace)
+		ring.Name, ring.Shape, ring.Anchored = "TribulationPassRing", Enum.PartType.Cylinder, true
+		ring.CanCollide, ring.CanTouch, ring.CanQuery = false, false, false
+		ring.Material, ring.Color, ring.Transparency = Enum.Material.Neon, GOLD, 0.15
+		ring.Size = Vector3.new(1.2, 8 * sc, 8 * sc)
+		ring.CFrame = CFrame.new(pos - Vector3.new(0, 1.5, 0)) * CFrame.Angles(0, 0, math.rad(90))
+		TweenService:Create(ring, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = Vector3.new(0.4, 48 * sc, 48 * sc), Transparency = 1
+		}):Play()
+		Debris:AddItem(ring, 0.7)
+
+		local pillar = Instance.new("Part", workspace)
+		pillar.Name, pillar.Anchored, pillar.CanCollide, pillar.CanTouch, pillar.CanQuery = "TribulationPassPillar", true, false, false, false
+		pillar.Material, pillar.Color, pillar.Transparency = Enum.Material.Neon, CYAN, 0.25
+		pillar.Size = Vector3.new(6 * sc, 120, 6 * sc)
+		pillar.CFrame = CFrame.new(pos + Vector3.new(0, 55, 0))
+		TweenService:Create(pillar, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = Vector3.new(0.5, 120, 0.5), Transparency = 1
+		}):Play()
+		Debris:AddItem(pillar, 0.6)
+
+		burst(pos, GOLD, math.floor(70 * sc), 24, 52, 0.45, 0.9, 55, 18, 2.2 * sc)
+		burst(pos, CYAN, math.floor(55 * sc), 20, 46, 0.4, 0.85, 45, 14, 2.0 * sc)
+	end)
+end
+
+local function forceClearTribulationEffects(cloud, sm, cc, walk, hum)
+	if sm then
+		pcall(function() sm.Enabled = false; sm:Destroy() end)
+	end
+	if cloud and cloud.Parent then
+		pcall(function() cloud:Destroy() end)
+	end
+	if cc and cc.Parent then
+		pcall(function() cc:Destroy() end)
+	end
+	for _, obj in ipairs(Lighting:GetChildren()) do
+		if obj:IsA("ColorCorrectionEffect") and obj.Name == "TribulationCC" then
+			pcall(function() obj:Destroy() end)
+		end
+	end
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if obj.Name == "TribulationCloudPart" then
+			pcall(function() obj:Destroy() end)
+		end
+	end
+	if hum and hum.Parent then
+		pcall(function()
+			hum.CameraOffset = Vector3.zero
+			if walk and walk > 0 and not S.meditating and not flyStop and not ghost then
+				hum.WalkSpeed = walk
+			end
+		end)
+	end
+end
+
+function dashForward()
+	if tribulating or dashing then return end
+	local now = os.clock()
+	if now - lastDashTime < CFG.dashCooldown or now - lastSkillTime < CFG.skillCooldown then return end
+	if S.meditating then setMeditate(false) end
+	local char, hum, hrp = getChar()
+	if not char or not hum or not hrp then return end
+	local targetRoot = (ghost and ghost.PrimaryPart) or hrp
+	local dir = hum.MoveDirection
+	if dir.Magnitude < 0.08 then
+		local look = workspace.CurrentCamera and workspace.CurrentCamera.CFrame.LookVector or targetRoot.CFrame.LookVector
+		dir = Vector3.new(look.X, 0, look.Z)
+		if dir.Magnitude < 0.05 then dir = Vector3.new(targetRoot.CFrame.LookVector.X, 0, targetRoot.CFrame.LookVector.Z) end
+	end
+	if dir.Magnitude < 0.05 then dir = Vector3.new(0, 0, -1) end
+	dir = dir.Unit
+	dashing, lastDashTime, lastSkillTime = true, now, now
+	sfx("dash", 1.1, 1.2)
+	local col = (S.root and S.root.color) or CYAN
+	burst(targetRoot.Position, col, 45, 16, 36, 0.25, 0.55, 28, 8, 2.2)
+	local wasAnchored = targetRoot.Anchored
+	if wasAnchored and not ghost then targetRoot.Anchored = false end
+	for _, old in ipairs(targetRoot:GetChildren()) do if old.Name == "DashVelocity" and old:IsA("BodyVelocity") then pcall(function() old:Destroy() end) end end
+	local bv = Instance.new("BodyVelocity", targetRoot)
+	bv.Name, bv.MaxForce, bv.Velocity = "DashVelocity", Vector3.new(1e8, 1e8, 1e8), dir * CFG.dashSpeed + Vector3.new(0, 12, 0)
+	targetRoot.AssemblyLinearVelocity = bv.Velocity
+	task.delay(CFG.dashDuration, function()
+		if bv and bv.Parent then pcall(function() bv:Destroy() end) end
+		if targetRoot and targetRoot.Parent then
+			targetRoot.AssemblyLinearVelocity = Vector3.zero
+			if wasAnchored and not ghost then targetRoot.Anchored = true end
+			burst(targetRoot.Position, col, 45, 16, 36, 0.25, 0.55, 28, 8, 2.2)
+		end
+		dashing = false
+	end)
+end
+
+function setWarpArmed(on)
+	if on and tribulating then return end
+	warpArmed = on
+	log(warpArmed and "แตะจุดบนฉากเพื่อวาปใหญ่" or "ยกเลิกวาปแล้ว", warpArmed and GOLD or GREY)
+	refresh()
+end
+
+local function warpToPosition(targetPos)
+	local char, hum, hrp = getChar()
+	if not hrp or not hum then return end
+	local dest = targetPos + Vector3.new(0, 3.5, 0)
+	burst(hrp.Position, Color3.fromRGB(120, 220, 255), 55, 18, 42, 0.35, 0.7, 45, 14, 2.6)
+	if ghost and ghost.PrimaryPart then ghost:PivotTo(CFrame.new(dest)) else char:PivotTo(CFrame.new(dest)) end
+	burst(dest, Color3.fromRGB(160, 245, 255), 55, 18, 42, 0.35, 0.7, 45, 14, 2.6)
+	sfx("warp", 1.1, 1.1); warpArmed = false; lastSkillTime = os.clock(); log("วาปสำเร็จ!", GREEN); refresh()
+end
+
+local function raycastFromScreenPoint(screenPos)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local unitRay = cam:ViewportPointToRay(screenPos.X, screenPos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = {}; if player.Character then table.insert(ignore, player.Character) end; if ghost then table.insert(ignore, ghost) end
+	params.FilterDescendantsInstances = ignore
+	local res = workspace:Raycast(unitRay.Origin, unitRay.Direction * 1500, params)
+	return res and res.Position or (unitRay.Origin + unitRay.Direction * 60)
+end
+
+UIS.InputBegan:Connect(function(input, gp)
+	if not warpArmed or gp then return end
+	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		local hitPos = raycastFromScreenPoint(Vector2.new(input.Position.X, input.Position.Y))
+		if hitPos then warpToPosition(hitPos) end
+	end
+end)
+
+local function cleanupVoidVisuals()
+	if voidFloor then pcall(function() voidFloor:Destroy() end); voidFloor = nil end
+	if voidAtmos then pcall(function() voidAtmos:Destroy() end); voidAtmos = nil end
+	if voidCC then pcall(function() voidCC:Destroy() end); voidCC = nil end
+end
+
+local function createVoidSpace()
+	cleanupVoidVisuals()
+	local floor = Instance.new("Part", workspace)
+	floor.Name, floor.Anchored, floor.Size = "VoidRealmFloor", true, Vector3.new(2000, 4, 2000)
+	floor.Position, floor.Material, floor.Color = CFG.voidCenter - Vector3.new(0, 2, 0), Enum.Material.SmoothPlastic, Color3.fromRGB(12, 10, 20)
+	floor.TopSurface, floor.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	voidFloor = floor
+	local atm = Instance.new("Atmosphere", Lighting)
+	atm.Name, atm.Density, atm.Offset, atm.Glare, atm.Haze = "VoidAtmosphere", 0.45, 0.2, 0, 4
+	atm.Color, atm.Decay = Color3.fromRGB(70, 45, 130), Color3.fromRGB(20, 12, 38)
+	voidAtmos = atm
+	local cc = Instance.new("ColorCorrectionEffect", Lighting)
+	cc.Name, cc.Brightness, cc.Contrast, cc.Saturation = "VoidColorCorrection", -0.15, 0.15, -0.25
+	cc.TintColor = Color3.fromRGB(190, 165, 255)
+	voidCC = cc
+end
+
+task.spawn(function()
+	while true do
+		task.wait(1.5)
+		pcall(function()
+			if inVoid then
+				local cur = {}
+				for _, other in ipairs(Players:GetPlayers()) do
+					if other ~= player then
+						local oRoot = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+						if oRoot and (oRoot.Position - CFG.voidCenter).Magnitude <= 1500 then
+							cur[other.UserId] = true
+							if not seenVoidPlayers[other.UserId] then seenVoidPlayers[other.UserId] = true; log("พบ " .. other.DisplayName .. " ในมิติว่างเปล่า!", VOID_COLOR) end
+						end
+					end
+				end
+				for uid in pairs(seenVoidPlayers) do if not cur[uid] then seenVoidPlayers[uid] = nil end end
+			end
+		end)
+	end
+end)
+
+function setVoidRealm(enter)
+	if enter == inVoid then return end
+	if enter then
+		if tribulating then return end
+		setMeditate(false); if flyStop then setFly(false) end; if ghost then setSpirit(false) end; warpArmed = false
+		local char, _, hrp = getChar(); if not char or not hrp then return end
+		voidSavedPos = hrp.CFrame; table.clear(seenVoidPlayers); createVoidSpace()
+		char:PivotTo(CFrame.new(CFG.voidCenter + Vector3.new(0, 4, 0))); inVoid = true; lastSkillTime = os.clock()
+		sfx("void", 1.1, 0.7); log("เข้าสู่มิติว่างเปล่าแล้ว", VOID_COLOR)
+	else
+		inVoid = false; table.clear(seenVoidPlayers); cleanupVoidVisuals()
+		local char = getChar(); if char and voidSavedPos then char:PivotTo(voidSavedPos) end
+		sfx("void", 1.0, 1.05); log("ออกจากมิติว่างเปล่าแล้ว", GREEN)
+	end
+	refresh()
+end
+
+function setSpirit(on)
+	if on == (ghost ~= nil) then return end
+	local cam = workspace.CurrentCamera
+	if on then
+		if tribulating then return end
+		if flyStop then setFly(false) end; setMeditate(false)
+		local char, hum, hrp = getChar(); if not hrp then return end
+		char.Archivable = true; ghost = char:Clone(); ghost.Name = "วิญญาณ"
+		for _, d in ipairs(ghost:GetDescendants()) do
+			if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Tool") then d:Destroy()
+			elseif d:IsA("BasePart") then d.CanCollide, d.Anchored, d.Transparency = false, false, (d.Name == "HumanoidRootPart") and 1 or 0.5
+			elseif d:IsA("Decal") then d.Transparency = 0.5 end
+		end
+		local gh = ghost:FindFirstChildOfClass("Humanoid")
+		gh.WalkSpeed, gh.PlatformStand = 0, true
+		gh.DisplayDistanceType, gh.HealthDisplayType = Enum.HumanoidDisplayDistanceType.None, Enum.HumanoidHealthDisplayType.AlwaysOff
+		local hl = Instance.new("Highlight", ghost)
+		hl.Adornee, hl.FillColor, hl.FillTransparency, hl.OutlineColor = ghost, Color3.fromRGB(120, 230, 255), 0.6, Color3.new(1, 1, 1)
+		ghost.Parent = workspace; ghost:PivotTo(char:GetPivot()); hrp.Anchored = true; if cam then cam.CameraSubject = gh end
+		ghostStop = startFlyer(ghost.HumanoidRootPart, CFG.spiritSpeed, false); lastSkillTime = os.clock()
+		sfx("spirit", 1.1, 0.5); log("ถอดจิตแล้ว", GREEN)
+	else
+		if ghostStop then ghostStop(); ghostStop = nil end
+		if ghost then pcall(function() ghost:Destroy() end); ghost = nil end
+		local _, hum, hrp = getChar()
+		if hrp then hrp.Anchored = false end; if hum and cam then cam.CameraSubject = hum end
+		log("กลับเข้าร่างแล้ว", GREEN)
+	end
+	refresh()
+end
+
+local function resetAbilities()
+	tribulating = false
+	forceClearTribulationEffects()
+	S.meditating = false; if medHoverStop then pcall(medHoverStop); medHoverStop = nil end
+	warpArmed, dashing, inVoid = false, false, false
+	table.clear(seenVoidPlayers); cleanupVoidVisuals(); clearBackRig()
+	if flyStop then pcall(flyStop); flyStop = nil end
+	if ghostStop then pcall(ghostStop); ghostStop = nil end
+	if ghost then pcall(function() ghost:Destroy() end); ghost = nil end
+	swordModel, aura, auraLight = nil, nil, nil
+	if refresh and S.root then refresh() end
+end
+player.CharacterAdded:Connect(function(char)
+	resetAbilities()
+	task.spawn(function() char:WaitForChild("Humanoid", 10); task.wait(0.3); applyBody(); updateNovelAura() end)
+end)
+
+local function lightning(target, color, powerScale)
+	local scale = math.clamp((powerScale or 1) * 1.65, 1.65, 7.5)
+	local top = target + Vector3.new(rng:NextNumber(-16, 16) * scale, 105, rng:NextNumber(-16, 16) * scale)
+	local pts = { top }
+	for i = 1, 9 do pts[#pts + 1] = top:Lerp(target, i / 10) + Vector3.new(rng:NextNumber(-8, 8) * scale, 0, rng:NextNumber(-8, 8) * scale) end
+	pts[#pts + 1] = target
+	local thick = 1.15 * (1 + (scale - 1) * 0.85)
+	for i = 1, #pts - 1 do
+		local a, b = pts[i], pts[i + 1]; local len = (b - a).Magnitude
+		local seg = Instance.new("Part", workspace)
+		seg.Anchored, seg.CanCollide, seg.CanTouch, seg.CanQuery = true, false, false, false
+		seg.Material, seg.Color, seg.Size = Enum.Material.Neon, color, Vector3.new(thick, thick, len)
+		seg.CFrame = CFrame.lookAt(a, b) * CFrame.new(0, 0, -len / 2); Debris:AddItem(seg, 0.45)
+	end
+	burst(target, color, math.floor(75 * scale), 30 * scale, 58 * scale, 0.5, 1.0, 65 * scale, 22 * scale, 2.2)
+end
+
+local function shake(hum, dur, ampScale)
+	local amp = 0.75 * (ampScale or 1)
+	task.spawn(function()
+		local t = 0
+		while t < dur and hum and hum.Parent do
+			t += RunService.RenderStepped:Wait()
+			if hum and hum.Parent then
+				hum.CameraOffset = Vector3.new(rng:NextNumber(-amp, amp), rng:NextNumber(-amp, amp), 0)
+			end
+		end
+		if hum and hum.Parent then hum.CameraOffset = Vector3.zero end
+	end)
+end
+
+local function spawnTribCloud(hrp, sizeX, yOff, smokeSize, rate, tint, bright, skipSteps)
+	forceClearTribulationEffects()
+	local powerScale = skipSteps and math.clamp(1.5 + math.log(math.max(1, skipSteps) + 1, 2) * 0.75, 1.5, 4.8) or 1
+	local cloud = Instance.new("Part", workspace)
+	cloud.Name, cloud.Anchored, cloud.CanCollide, cloud.CanTouch, cloud.CanQuery, cloud.Transparency = "TribulationCloudPart", true, false, false, false, 1
+	cloud.Size, cloud.Position = Vector3.new(sizeX, 1, sizeX), hrp.Position + Vector3.new(0, yOff, 0)
+	local sm = Instance.new("ParticleEmitter", cloud)
+	sm.Texture, sm.Size, sm.Lifetime, sm.Rate = "rbxasset://textures/particles/smoke_main.dds", NumberSequence.new(smokeSize), NumberRange.new(2.5, 4), rate
+	sm.Color, sm.Speed, sm.Rotation = ColorSequence.new(Color3.fromRGB(45, 35, 70), Color3.fromRGB(100, 65, 165)), NumberRange.new(1, 3), NumberRange.new(0, 360)
+	sm.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.18, 0.25), NumberSequenceKeypoint.new(1, 1) })
+	local cc = Instance.new("ColorCorrectionEffect", Lighting)
+	cc.Name = "TribulationCC"
+	cc.Brightness, cc.Contrast, cc.Saturation, cc.TintColor = math.max(-0.12, bright), 0, -0.15, Color3.fromRGB(235, 225, 255)
+	return cloud, sm, cc, powerScale
+end
+
+local function runStrikes(hum, hrp, sm, cc, powerScale, bolts, finalSuccess, spread, waitStep, waitLast, baseBright)
+	sfx("rumble", powerScale and 1.4 or 0.7, powerScale and 0.25 or 0.35)
+	task.wait(powerScale and 0.65 or 1.1)
+	for i = 1, bolts do
+		if not hrp or not hrp.Parent or not hum or not hum.Parent then break end
+		local last = (i == bolts)
+		local pos = hrp.Position + (last and Vector3.zero or Vector3.new(rng:NextNumber(-spread, spread) * powerScale, -3, rng:NextNumber(-spread, spread) * powerScale))
+		local col = last and (finalSuccess and Color3.fromRGB(255, 235, 130) or Color3.fromRGB(255, 85, 75)) or Color3.fromRGB(185, 205, 255)
+		lightning(pos, col, powerScale * (last and 1.3 or 1))
+		sfx("thunder", math.min(3.0, (powerScale and 1.8 or 1.3) * powerScale), math.max(0.3, rng:NextNumber(0.45, 0.7) / math.sqrt(powerScale)))
+		shake(hum, powerScale and 0.35 or 0.28, powerScale)
+		if cc and cc.Parent then
+			cc.Brightness = math.min(0.45, 0.28 * powerScale)
+			task.delay(0.16, function()
+				if cc and cc.Parent then cc.Brightness = baseBright end
+			end)
+		end
+		task.wait(last and waitLast or waitStep)
+	end
+end
+
+local function boltsFor(kind)
+	if kind == "found" then return 3 end
+	if kind == "realm" then return math.min(12, 3 + S.realm) end
+	return math.min(6, S.realm)
+end
+
+local function countAffordableSteps()
+	local rIdx, lIdx, remExp, steps = S.realm, S.level, S.exp, 0
+	while true do
+		local rData = REALMS[rIdx]; if not rData then break end
+		local req = needExpFor(rIdx, lIdx); if remExp < req then break end
+		remExp -= req; steps += 1
+		if lIdx < rData.max then lIdx += 1 elseif rIdx < #REALMS then rIdx += 1; lIdx = 1 else break end
+	end
+	return steps
+end
+
+local function chanceForState(rIdx, lIdx)
+	local rData = REALMS[rIdx]
+	if rIdx == 1 and lIdx >= 10 and lIdx == rData.max then return foundChance(), "found"
+	elseif lIdx < rData.max then return levelChance(), "level"
+	elseif rIdx >= 2 and rIdx < #REALMS then return realmChance(), "realm" end
+end
+
+local function stepOnce(kind)
+	local _, what = (kind == "found" and foundChance()) or (kind == "realm" and realmChance()) or levelChance(),
+		(kind == "found" and "สร้างรากฐาน") or (kind == "realm" and ("ทะลวงสู่ภพ" .. REALMS[S.realm + 1].name)) or ("ทะลวงสู่ชั้น " .. (S.level + 1))
+	local bolts, ok = boltsFor(kind), rng:NextNumber() < (kind == "found" and foundChance() or (kind == "realm" and realmChance() or levelChance()))
+	log(("ทัณฑ์ฟ้า %d สาย..."):format(bolts), GOLD); refresh()
+	local _, hum, hrp = getChar()
+	local walk = hum and hum.WalkSpeed
+	local c, sm, cc
+	if hrp and hum then
+		hum.WalkSpeed = 0
+		c, sm, cc = spawnTribCloud(hrp, 110, 75, 55, 45, Color3.fromRGB(220, 210, 255), -0.05)
+		pcall(runStrikes, hum, hrp, sm, cc, 1, bolts, ok, 10, 0.75, 0.35, -0.05)
+		forceClearTribulationEffects(c, sm, cc, walk, hum)
+	end
+	if ok then
+		if kind == "found" then S.foundationPowerMul = math.max(S.foundationPowerMul or 1, (S.level >= 11) and (2 ^ (S.level - 10)) or 1); S.realm, S.level = 2, 1
+		elseif kind == "realm" then S.realm, S.level = S.realm + 1, 1 else S.level += 1 end
+		S.exp = math.max(0, S.exp - needExp())
+		if hrp and hrp.Parent then playTribulationPassedEffect(hrp, 1.3) end
+		sfx("success", 1.2, kind == "level" and 1.2 or 0.8); log(what .. " สำเร็จ! ผ่านทัณฑ์ฟ้า", GREEN)
+	else
+		S.exp = math.floor(S.exp * CFG.failKeep)
+		sfx("fail", 1, 0.8); log(what .. " ล้มเหลว! ปราณลดครึ่ง", RED)
+	end
+	refresh(); return ok
+end
+
+local function resolveNextKind()
+	local r = REALMS[S.realm]
+	if S.realm == 1 and S.level >= 10 and S.level == r.max then return "found"
+	elseif S.level < r.max then return "level"
+	elseif S.realm >= 2 and S.realm < #REALMS then return "realm" end
+end
+
+local function attemptAllAtOnce()
+	local targetSteps = countAffordableSteps(); if targetSteps <= 0 then return end
+	local startRealm, simR, simL, simExp = S.realm, S.realm, S.level, S.exp
+	local totalSpent, stepsPassed, failedHere, maxFoundMul = 0, 0, false, S.foundationPowerMul or 1
+	for _ = 1, targetSteps do
+		local rData = REALMS[simR]; if not rData then break end
+		local req = needExpFor(simR, simL); if simExp < req then break end
+		local c, k = chanceForState(simR, simL); if not k then break end
+		if rng:NextNumber() < c then
+			simExp -= req; totalSpent += req; stepsPassed += 1
+			if k == "found" then maxFoundMul = math.max(maxFoundMul, (simL >= 11) and (2 ^ (simL - 10)) or 1); simR, simL = 2, 1
+			elseif k == "realm" then simR, simL = simR + 1, 1 else simL += 1 end
+		else failedHere = true; break end
+	end
+	local skipIntensity = stepsPassed + math.max(0, simR - startRealm) * 2
+	local _, hum, hrp = getChar(); local walk = hum and hum.WalkSpeed; if hum then hum.WalkSpeed = 0 end
+	local c, sm, cc, pScale = hrp and spawnTribCloud(hrp, 240, 88, 120, 100, Color3.fromRGB(220, 210, 255), -0.08, skipIntensity)
+	local totalBolts, finalOk = math.min(22, 5 + skipIntensity * 2), (stepsPassed > 0) and not failedHere
+	log(("ทะลวงทั้งหมด %d ขั้น (สายฟ้า %d)..."):format(stepsPassed, totalBolts), VOID_COLOR); refresh()
+	if hum and hrp then pcall(runStrikes, hum, hrp, sm, cc, pScale, totalBolts, finalOk, 14, 0.4, 0.25, -0.08) end
+	forceClearTribulationEffects(c, sm, cc, walk, hum)
+	S.exp = failedHere and math.floor(S.exp * CFG.failKeep) or math.max(0, S.exp - totalSpent)
+	S.foundationPowerMul, S.realm, S.level = maxFoundMul, simR, simL
+	if stepsPassed > 0 and not failedHere then
+		if hrp and hrp.Parent then playTribulationPassedEffect(hrp, math.clamp(1.4 + stepsPassed * 0.15, 1.4, 3.2)) end
+		sfx("success", 1.25, 0.85); log(("ผ่านสายฟ้าสำเร็จ %d ขั้น -> %s ชั้น %d"):format(stepsPassed, REALMS[S.realm].name, S.level), GREEN)
+	elseif stepsPassed > 0 then
+		if hrp and hrp.Parent then playTribulationPassedEffect(hrp, 1.2) end
+		sfx("fail", 1, 0.75); log(("ถึง %s ชั้น %d แต่ติดขั้นถัดไป"):format(REALMS[S.realm].name, S.level), RED)
+	else sfx("fail", 1, 0.8); log("ทะลวงไม่สำเร็จ! ปราณลดครึ่ง", RED) end
+end
+
+local function attempt(kind, allInOne)
+	if tribulating or not S.root or S.exp < needExp() then return end
+	setMeditate(false); if flyStop then setFly(false) end; if ghost then setSpirit(false) end; warpArmed = false
+	tribulating = true; refresh()
+	task.spawn(function()
+		local okRun, errMsg = pcall(function()
+			if allInOne then attemptAllAtOnce()
+			else local nk = kind or resolveNextKind(); if nk and S.exp >= needExp() then stepOnce(nk) end end
+		end)
+		tribulating = false
+		forceClearTribulationEffects()
+		if not okRun then
+			warn("Tribulation error:", errMsg)
+			log("ล้างเอฟเฟกต์ทัณฑ์ฟ้าแล้ว", GOLD)
+		end
+		applyBody(); updateNovelAura(); saveGame(true); refresh()
+	end)
+end
+
+-- ==========================================
+-- UI มินิมอล + ปุ่มสกิวและนั่งสมาธิขนาดใหญ่ขึ้น
+-- ==========================================
+local FONT = Enum.Font.SourceSansBold
+local function corner(o, r) Instance.new("UICorner", o).CornerRadius = UDim.new(0, r or 4) end
+local function stroke(o, col, th) local s = Instance.new("UIStroke", o); s.Color, s.Thickness = col or Color3.fromRGB(58, 58, 66), th or 1; return s end
+
+local function attachGuiSafely(screenGui)
+	screenGui.Enabled = true
+	screenGui.IgnoreGuiInset = true
+	local pg = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 10)
+	if pg then
+		local old = pg:FindFirstChild(screenGui.Name)
+		if old then pcall(function() old:Destroy() end) end
+		if pcall(function() screenGui.Parent = pg end) and screenGui.Parent == pg then
+			return true
+		end
+	end
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and typeof(h) == "Instance" then
+			if pcall(function() screenGui.Parent = h end) and screenGui.Parent == h then
+				return true
+			end
+		end
+	end
+	pcall(function()
+		local cg = game:GetService("CoreGui")
+		if cg then screenGui.Parent = cg end
+	end)
+	return screenGui.Parent ~= nil
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.DisplayOrder, gui.Enabled = "CultivatorGUI", false, 9999, true
+attachGuiSafely(gui)
+
+local quickPad = Instance.new("Frame", gui)
+quickPad.Name, quickPad.AnchorPoint, quickPad.Position = "TopSkillBar", Vector2.new(1, 0), UDim2.new(1, -6, 0, 6)
+quickPad.Size, quickPad.BackgroundColor3, quickPad.BackgroundTransparency, quickPad.Visible = UDim2.new(0.98, 0, 0, 56), PANEL_BG, 0.12, false
+corner(quickPad, 7); stroke(quickPad, RED_ACCENT, 1.6)
+do
+	local padInner = Instance.new("UIPadding", quickPad)
+	padInner.PaddingLeft, padInner.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
+	local l = Instance.new("UIListLayout", quickPad)
+	l.FillDirection, l.HorizontalAlignment, l.VerticalAlignment = Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center
+	l.SortOrder, l.Padding = Enum.SortOrder.LayoutOrder, UDim.new(0, 6)
+end
+
+local function mkTopSkillBtn(text, col, order, cb)
+	local b = Instance.new("TextButton", quickPad)
+	b.Size, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize = UDim2.fromOffset(96, 44), ROW_BG, text, Color3.new(1, 1, 1), FONT, 15
+	b.TextTruncate, b.LayoutOrder = Enum.TextTruncate.AtEnd, order; corner(b, 6); stroke(b, col or RED_ACCENT, 1.4); b.MouseButton1Click:Connect(cb); return b
+end
+
+local cornerDashBtn = mkTopSkillBtn("พุ่งใหญ่", RED_ACCENT, 1, dashForward)
+local cornerFlyBtn = mkTopSkillBtn("กระบี่ยักษ์", RED_ACCENT, 2, function() setFly(flyStop == nil) end)
+local cornerWarpBtn = mkTopSkillBtn("วาปใหญ่", RED_ACCENT, 3, function() setWarpArmed(not warpArmed) end)
+local cornerSpiritBtn = mkTopSkillBtn("ถอดจิต", RED_ACCENT, 4, function() setSpirit(ghost == nil) end)
+local cornerVoidBtn = mkTopSkillBtn("มิติ", VOID_COLOR, 5, function() setVoidRealm(not inVoid) end)
+
+local main = Instance.new("Frame", gui)
+main.AnchorPoint, main.Position, main.Size, main.Visible = Vector2.new(0, 1), UDim2.new(0, 8, 1, -8), UDim2.fromOffset(268, 114), true
+main.BackgroundColor3, main.BackgroundTransparency = PANEL_BG, 0.1; corner(main, 7); stroke(main, Color3.fromRGB(70, 70, 78), 1.3)
+
+local function clampMainToScreen()
+	pcall(function()
+		local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+		local w, h = main.AbsoluteSize.X, main.AbsoluteSize.Y
+		if w <= 0 or h <= 0 then return end
+		local curX, curY = main.Position.X.Scale * vp.X + main.Position.X.Offset, main.Position.Y.Scale * vp.Y + main.Position.Y.Offset
+		local minX, minY = 6 + w * main.AnchorPoint.X, 6 + h * main.AnchorPoint.Y
+		main.Position = UDim2.fromOffset(
+			math.clamp(curX, minX, math.max(minX, vp.X - 6 - w * (1 - main.AnchorPoint.X))),
+			math.clamp(curY, minY, math.max(minY, vp.Y - 6 - h * (1 - main.AnchorPoint.Y)))
+		)
+	end)
+end
+
+local miniHeader = Instance.new("Frame", main); miniHeader.Size, miniHeader.Position, miniHeader.BackgroundTransparency = UDim2.new(1, -8, 0, 18), UDim2.fromOffset(4, 3), 1
+local miniRealmLbl = Instance.new("TextLabel", miniHeader)
+miniRealmLbl.Size, miniRealmLbl.BackgroundTransparency, miniRealmLbl.Text, miniRealmLbl.TextColor3 = UDim2.new(1, -74, 1, 0), 1, "รากวิญญาณ", GOLD
+miniRealmLbl.Font, miniRealmLbl.TextSize, miniRealmLbl.TextXAlignment, miniRealmLbl.TextTruncate = FONT, 12, Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
+
+local function mkTinyTopBtn(text, xOff, bg, cb)
+	local b = Instance.new("TextButton", miniHeader)
+	b.Size, b.Position, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize = UDim2.fromOffset(33, 17), UDim2.new(1, xOff, 0, 0), bg, text, Color3.new(1, 1, 1), FONT, 10
+	corner(b, 4); b.MouseButton1Click:Connect(cb); return b
+end
+
+local btnSaveTiny = mkTinyTopBtn("เซฟ", -70, Color3.fromRGB(38, 115, 150), function() saveGame(false) end); btnSaveTiny.Visible = false
+local btnResetTiny = mkTinyTopBtn("รี", -34, Color3.fromRGB(145, 42, 42), function()
+	if tribulating then return end
+	setMeditate(false); if flyStop then setFly(false) end; if ghost then setSpirit(false) end; if inVoid then setVoidRealm(false) end
+	warpArmed = false; forceClearTribulationEffects(); updateNovelAura(); clearSavedData()
+	S.root, S.realm, S.level, S.exp, S.meditating, S.unlimitedExp, S.foundationPowerMul = nil, 1, 1, 0, false, true, 1
+	applyBody(); refresh()
+end); btnResetTiny.Visible = false
+
+do
+	local dragging, start, startPos
+	miniRealmLbl.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then dragging, start, startPos = true, i.Position, main.Position end end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
+			local d, vp = i.Position - start, (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+			main.AnchorPoint = Vector2.new(0, 0)
+			main.Position = UDim2.fromOffset(startPos.X.Scale * vp.X + startPos.X.Offset + d.X, startPos.Y.Scale * vp.Y + startPos.Y.Offset + d.Y)
+			clampMainToScreen()
+		end
+	end)
+	UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false; clampMainToScreen() end end)
+end
+
+local rollMiniRow = Instance.new("Frame", main); rollMiniRow.Size, rollMiniRow.Position, rollMiniRow.BackgroundTransparency = UDim2.new(1, -8, 1, -26), UDim2.fromOffset(4, 23), 1
+local btnRollMini = Instance.new("TextButton", rollMiniRow)
+btnRollMini.Size, btnRollMini.BackgroundColor3, btnRollMini.Text, btnRollMini.TextColor3, btnRollMini.Font, btnRollMini.TextSize = UDim2.new(0.62, -2, 1, 0), RED_ACCENT, "สุ่มรากวิญญาณ", Color3.new(1, 1, 1), FONT, 14
+corner(btnRollMini, 5)
+local btnStartMini = Instance.new("TextButton", rollMiniRow)
+btnStartMini.Size, btnStartMini.Position, btnStartMini.BackgroundColor3 = UDim2.new(0.38, -2, 1, 0), UDim2.fromScale(0.62, 0.02), Color3.fromRGB(35, 145, 95)
+btnStartMini.Text, btnStartMini.TextColor3, btnStartMini.Font, btnStartMini.TextSize, btnStartMini.Visible = "เริ่มเลย", Color3.new(1, 1, 1), FONT, 14, false
+corner(btnStartMini, 5)
+
+local activeMini = Instance.new("Frame", main); activeMini.Size, activeMini.Position, activeMini.BackgroundTransparency, activeMini.Visible = UDim2.new(1, -8, 1, -24), UDim2.fromOffset(4, 22), 1, false
+local leftBox = Instance.new("Frame", activeMini); leftBox.Size, leftBox.BackgroundTransparency = UDim2.new(0.56, -3, 1, -15), 1
+local barBg = Instance.new("Frame", leftBox); barBg.Size, barBg.BackgroundColor3 = UDim2.new(1, 0, 0, 15), Color3.fromRGB(34, 34, 40); corner(barBg, 4); stroke(barBg, Color3.fromRGB(75, 75, 85), 1)
+local fill = Instance.new("Frame", barBg); fill.Size, fill.BackgroundColor3 = UDim2.fromScale(0, 1), RED_ACCENT; corner(fill, 4)
+local lblExp = Instance.new("TextLabel", barBg)
+lblExp.Size, lblExp.Position, lblExp.BackgroundTransparency = UDim2.new(1, -4, 1, 0), UDim2.fromOffset(2, 0), 1
+lblExp.Text, lblExp.TextColor3, lblExp.Font, lblExp.TextSize, lblExp.TextTruncate = "0 / 0", Color3.new(1, 1, 1), FONT, 10, Enum.TextTruncate.AtEnd
+
+local function mkMiniBtn(parent, y, h, bg, text, col, tSize, strokeCol, cb)
+	local b = Instance.new("TextButton", parent)
+	b.Size, b.Position, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize = UDim2.new(1, 0, 0, h), UDim2.fromOffset(0, y), bg, text, col or Color3.new(1, 1, 1), FONT, tSize
+	b.TextWrapped = true; corner(b, 5); if strokeCol then stroke(b, strokeCol, 1.2) end; b.MouseButton1Click:Connect(cb); return b
+end
+
+local btnUnlimited = mkMiniBtn(leftBox, 17, 17, Color3.fromRGB(65, 48, 130), "เก็บปราณ ∞: เปิด", Color3.new(1, 1, 1), 11, nil, function()
+	S.unlimitedExp = not S.unlimitedExp; log(S.unlimitedExp and "เก็บปราณ ∞: เปิด" or "เก็บปราณ ∞: ปิด", S.unlimitedExp and CYAN or GREY); saveGame(true); refresh()
+end)
+local btnMed = mkMiniBtn(leftBox, 36, 26, ROW_BG, "นั่งสมาธิ", Color3.new(1, 1, 1), 13, Color3.fromRGB(45, 160, 115), function() setMeditate(not S.meditating) end)
+
+local rightBox = Instance.new("Frame", activeMini); rightBox.Size, rightBox.Position, rightBox.BackgroundTransparency = UDim2.new(0.44, -2, 1, -15), UDim2.new(0.56, 2, 0, 0), 1
+local btnBreakAll = mkMiniBtn(rightBox, 0, 31, RED_ACCENT, "ทะลวงหมด", Color3.new(1, 1, 1), 12, nil, function() attempt(nil, true) end)
+local btnBreak = mkMiniBtn(rightBox, 33, 29, ROW_BG, "ทะลวง 1", GOLD, 12, GOLD, function()
+	if S.realm == 1 and S.level >= 10 and S.level == REALMS[S.realm].max then attempt("found", false)
+	elseif S.level < REALMS[S.realm].max then attempt("level", false)
+	else attempt("realm", false) end
+end)
+
+local lblLog = Instance.new("TextLabel", activeMini)
+lblLog.Size, lblLog.Position, lblLog.BackgroundTransparency = UDim2.new(1, 0, 0, 13), UDim2.new(0, 0, 1, -13), 1
+lblLog.Text, lblLog.TextColor3, lblLog.Font, lblLog.TextSize, lblLog.TextXAlignment, lblLog.TextTruncate = "", GREY, FONT, 10, Enum.TextXAlignment.Left, Enum.TextTruncate.AtEnd
+
+local pad = Instance.new("Frame", gui); pad.AnchorPoint, pad.Position, pad.Size, pad.BackgroundTransparency, pad.Visible = Vector2.new(1, 0.5), UDim2.new(1, -10, 0.5, 0), UDim2.fromOffset(66, 138), 1, false
+local function holdBtn(text, y, setter)
+	local b = Instance.new("TextButton", pad)
+	b.Size, b.Position, b.BackgroundColor3, b.Text, b.TextColor3, b.Font, b.TextSize = UDim2.fromOffset(66, 66), UDim2.fromOffset(0, y), PANEL_BG, text, GOLD, FONT, 25
+	corner(b, 33); stroke(b, RED_ACCENT, 1.5)
+	b.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then setter(true) end end)
+	b.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then setter(false) end end)
+end
+holdBtn("▲", 0, function(v) upHeld = v end); holdBtn("▼", 72, function(v) downHeld = v end)
+
+function log(text, color) lblLog.Text, lblLog.TextColor3 = text, color or GREY end
+
+function refresh()
+	pcall(function()
+		gui.Enabled = true
+		main.Visible = true
+		if not S.root then
+			quickPad.Visible, pad.Visible, activeMini.Visible, rollMiniRow.Visible, btnSaveTiny.Visible, btnResetTiny.Visible = false, false, false, true, false, false
+			miniRealmLbl.Text, miniRealmLbl.TextColor3 = "ยังไม่สุ่มรากวิญญาณ", GREY; return
+		end
+		rollMiniRow.Visible, activeMini.Visible, btnSaveTiny.Visible, btnResetTiny.Visible = false, true, true, true
+		local r, need = REALMS[S.realm], needExp()
+		miniRealmLbl.Text = ("%s ชั้น %d (x%s)"):format(r.name, S.level, fmt(currentPowerMul()))
+		miniRealmLbl.TextColor3 = (S.realm >= CFG.novelRealmStart) and VOID_COLOR or GOLD
+		fill.Size = UDim2.fromScale(math.clamp(S.exp / math.max(1, need), 0, 1), 1)
+		fill.BackgroundColor3 = (S.exp >= need) and CYAN or RED_ACCENT
+		lblExp.Text = ("%s/%s (+%s/วิ)"):format(fmt(S.exp), fmt(need), fmt(rate()))
+		btnUnlimited.Text = S.unlimitedExp and "เก็บปราณ ∞: เปิด" or "เก็บปราณ ∞: ปิด"
+		btnUnlimited.BackgroundColor3 = S.unlimitedExp and Color3.fromRGB(65, 48, 130) or ROW_BG
+		btnMed.Text = S.meditating and "หยุดสมาธิ" or "นั่งสมาธิ"
+		btnMed.BackgroundColor3 = S.meditating and Color3.fromRGB(35, 135, 95) or ROW_BG
+		if S.exp >= need then
+			btnBreak.Text = (S.realm == 1 and S.level >= 10 and S.level == r.max and ("รากฐาน %d%%"):format(pct(foundChance())))
+				or (S.level < r.max and ("ทะลวง1 %d%%"):format(pct(levelChance())))
+				or (S.realm >= 2 and S.realm < #REALMS and ("ภพใหม่ %d%%"):format(pct(realmChance()))) or "ทะลวง 1"
+			local canBatch = countAffordableSteps()
+			btnBreakAll.Text = canBatch >= 1 and ("ทะลวงหมด (%d)"):format(canBatch) or "ทะลวงหมด"
+		else btnBreak.Text, btnBreakAll.Text = "ทะลวง 1", "ทะลวงหมด" end
+
+		quickPad.Visible, cornerDashBtn.Visible, cornerFlyBtn.Visible = true, true, true
+		cornerFlyBtn.Text = flyStop and "ลงกระบี่" or "กระบี่ยักษ์"
+		cornerWarpBtn.Visible, cornerWarpBtn.Text = true, warpArmed and "ยกเลิก" or "วาปใหญ่"
+		cornerSpiritBtn.Visible, cornerSpiritBtn.Text = true, ghost and "คืนร่าง" or "ถอดจิต"
+		cornerVoidBtn.Visible, cornerVoidBtn.Text = true, inVoid and "ออกมิติ" or "มิติ"
+		pad.Visible = (flyStop ~= nil) or (ghost ~= nil)
+		task.defer(clampMainToScreen)
+	end)
+end
+
+local rolling = false
+btnRollMini.MouseButton1Click:Connect(function()
+	if rolling or S.root then return end
+	rolling = true; btnRollMini.Text = "กำลังสุ่ม..."
+	local total, res = 0, ROOTS[1]; for _, r in ipairs(ROOTS) do total += r.chance end
+	local x = rng:NextNumber() * total
+	for _, r in ipairs(ROOTS) do x -= r.chance; if x <= 0 then res = r; break end end
+	for i = 1, 20 do local r = ROOTS[rng:NextInteger(1, #ROOTS)]; miniRealmLbl.Text, miniRealmLbl.TextColor3 = r.name, r.color; task.wait(0.035 + i * 0.005) end
+	miniRealmLbl.Text, miniRealmLbl.TextColor3 = res.name, res.color
+	S.root, btnRollMini.Text, btnStartMini.Visible, rolling = res, res.name, true, false
+end)
+
+btnStartMini.MouseButton1Click:Connect(function() applyBody(); updateNovelAura(); saveGame(true); log("เริ่มบำเพ็ญ · เก็บปราณ ∞ เปิด", CYAN); refresh() end)
+
+local acc, saveAcc, notifiedFull = 0, 0, false
+RunService.Heartbeat:Connect(function(dt)
+	pcall(function()
+		if not S.root or tribulating then return end
+		local need = needExp(); if S.exp < need then notifiedFull = false end
+		if S.exp >= need and not S.unlimitedExp then
+			if not notifiedFull then notifiedFull = true; if S.meditating then setMeditate(false) end; log("ปราณเต็มแล้ว!", GREEN); refresh() end
+			return
+		end
+		S.exp += rate() * dt
+		if S.exp >= need and not notifiedFull then notifiedFull = true; log("ปราณทะลุขั้น! เก็บต่อได้เรื่อยๆ", CYAN) end
+		acc += dt; if acc >= 0.1 then acc = 0; refresh() end
+		saveAcc += dt; if saveAcc >= 10 then saveAcc = 0; saveGame(true) end
+	end)
+end)
+
+forceClearTribulationEffects()
+if loadSavedData() then
+	applyBody(); updateNovelAura(); log("โหลดเซฟแล้ว", GREEN)
+end
+refresh()
